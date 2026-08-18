@@ -1,0 +1,12 @@
+{
+  "name": "maquu-community-shop",
+  "version": "3.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "stripe": "^18.5.0"
+  }
+}

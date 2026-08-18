@@ -1,0 +1,96 @@
+const express = require("express");
+const Stripe = require("stripe");
+const fs = require("fs");
+const path = require("path");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
+
+if (!process.env.STRIPE_SECRET_KEY) {
+  console.warn("Brak STRIPE_SECRET_KEY. Ustaw ją w zmiennych środowiskowych.");
+}
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "sk_test_placeholder");
+
+const PRODUCTS = {
+  "Markowe buty": { price: 5999, currency: "pln" },
+  "Markowe ubrania": { price: 4999, currency: "pln" },
+  "Korki piłkarskie": { price: 4999, currency: "pln" },
+  "Typowo Nike/Jordan": { price: 5499, currency: "pln" }
+};
+
+app.use(express.static(path.join(__dirname, "public")));
+app.use(express.json());
+
+app.post("/api/create-checkout-session", async (req, res) => {
+  try {
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+    if (!items.length) return res.status(400).json({error:"Koszyk jest pusty."});
+
+    const line_items = items.map(item => {
+      const product = PRODUCTS[item.name];
+      const qty = Math.max(1, Math.min(50, Number(item.qty) || 1));
+      if (!product) throw new Error(`Nieznany produkt: ${item.name}`);
+      return {
+        quantity: qty,
+        price_data: {
+          currency: product.currency,
+          unit_amount: product.price,
+          product_data: { name: item.name }
+        }
+      };
+    });
+
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      line_items,
+      automatic_payment_methods: { enabled: true },
+      billing_address_collection: "required",
+      shipping_address_collection: { allowed_countries: ["PL"] },
+      phone_number_collection: { enabled: true },
+      customer_creation: "always",
+      success_url: `${BASE_URL}/success.html?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${BASE_URL}/?payment=cancelled`,
+      metadata: { shop: "MAQUU COMMUNITY" }
+    });
+
+    res.json({url: session.url});
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({error: "Nie udało się utworzyć płatności. Sprawdź konfigurację Stripe."});
+  }
+});
+
+// Stripe webhook. Configure STRIPE_WEBHOOK_SECRET in production.
+app.post("/api/stripe-webhook", express.raw({type:"application/json"}), (req,res) => {
+  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!secret) return res.status(400).send("Webhook secret not configured.");
+  try {
+    const event = stripe.webhooks.constructEvent(req.body, req.headers["stripe-signature"], secret);
+    if (event.type === "checkout.session.completed") {
+      const session = event.data.object;
+      const ordersFile = path.join(__dirname, "orders.json");
+      let orders = [];
+      if (fs.existsSync(ordersFile)) orders = JSON.parse(fs.readFileSync(ordersFile, "utf8"));
+      orders.push({
+        receivedAt: new Date().toISOString(),
+        sessionId: session.id,
+        paymentStatus: session.payment_status,
+        amountTotal: session.amount_total,
+        currency: session.currency,
+        customerEmail: session.customer_details?.email || null,
+        customerName: session.customer_details?.name || null,
+        phone: session.customer_details?.phone || null,
+        shipping: session.shipping_details || null
+      });
+      fs.writeFileSync(ordersFile, JSON.stringify(orders, null, 2));
+      console.log("OPŁACONE ZAMÓWIENIE:", session.id, session.amount_total, session.currency);
+    }
+    res.json({received:true});
+  } catch (err) {
+    console.error(err);
+    res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+});
+
+app.listen(PORT, () => console.log(`MAQUU działa na ${BASE_URL}`));
